@@ -49,9 +49,10 @@ const config: Config = {
         },
         blog: {
           showReadingTime: true,
+          // No RSS/Atom feed: generating it needs cheerio, which has no release
+          // without known vulnerabilities that works with a patched domutils.
           feedOptions: {
-            type: ['rss', 'atom'],
-            xslt: true,
+            type: null,
           },
           // Please change this to your repo.
           // Remove this to remove the "edit this page" links.
