@@ -204,8 +204,7 @@
 					<Heading size="large" class="mb-4">Settings come from a config file</Heading>
 					<Text color="muted">
 						This instance is configured declaratively. The admin UI is disabled. Edit
-						<Code>Settings.yml</Code> or <Code>Settings.json</Code> and restart ImmichFrame to apply
-						changes.
+						<Code>Settings.yml</Code> or <Code>Settings.json</Code>. Changes apply automatically.
 					</Text>
 				</CardBody>
 			</Card>

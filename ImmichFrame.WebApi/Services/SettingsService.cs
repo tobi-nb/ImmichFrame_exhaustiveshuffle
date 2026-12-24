@@ -24,7 +24,7 @@ public enum SetupResult
 /// <summary>
 /// Owns the runtime settings. In database mode the SQLite database is the source of truth
 /// and an existing file config is imported once on first run. In file mode the config file
-/// is the source of truth, read once at startup. <see cref="Current"/> always holds a
+/// is the source of truth, read at startup and again whenever it changes. <see cref="Current"/> always holds a
 /// validated, immutable-after-publication snapshot; updates swap the reference and raise
 /// <see cref="SettingsChanged"/>.
 /// </summary>
@@ -43,6 +43,11 @@ public class SettingsService : ISettingsProvider
     // The raw (pre-Validate) form: ApiKeyFile stays unresolved so it round-trips to the admin UI and DB
     private ServerSettings _raw = EmptySettings();
     private volatile bool _isUnconfigured;
+
+    // File mode only: the content the current settings were read from, and what the last check found.
+    private string? _loadedFileContent;
+    private string? _pendingFileContent;
+    private string? _reloadError;
 
     /// <summary>
     /// This instance has never been configured: no database row, and no config file to
@@ -108,8 +113,8 @@ public class SettingsService : ISettingsProvider
     }
 
     /// <summary>
-    /// Read the config file and stop. No directory creation, no database, no
-    /// <see cref="SettingsChanged"/> — a file change needs a restart.
+    /// Read the config file at startup. No directory creation, no database, no
+    /// <see cref="SettingsChanged"/>. A missing or invalid file stops startup.
     /// </summary>
     private void LoadFromFile()
     {
@@ -121,6 +126,56 @@ public class SettingsService : ISettingsProvider
                 dbPath, SettingsSourceParser.EnvVar);
         }
 
+        var file = FindSettingsFile();
+        _loadedFileContent = File.ReadAllText(file);
+        (_raw, _current) = ReadSettingsFile(file);
+        _logger.LogInformation(
+            "Loaded settings from {file}. The file is the source of truth; the admin UI is disabled. Changes to the file apply automatically.",
+            file);
+    }
+
+    /// <summary>
+    /// File mode: applies the config file if it changed. An unusable file keeps the current settings, so
+    /// a typo does not stop a running slideshow.
+    /// </summary>
+    /// <returns>Whether new settings were applied.</returns>
+    public bool ReloadChangedFile()
+    {
+        try
+        {
+            var file = FindSettingsFile();
+            var content = File.ReadAllText(file);
+
+            // Wait for two equal reads, so a file that is still being written is not applied.
+            var settled = content == _pendingFileContent;
+            _pendingFileContent = content;
+            if (!settled || content == _loadedFileContent)
+            {
+                return false;
+            }
+
+            // Also when it turns out to be invalid: report that once, not on every check.
+            _loadedFileContent = content;
+            var (raw, validated) = ReadSettingsFile(file);
+            _logger.LogInformation("{file} changed, applying it", file);
+            Publish(raw, validated);
+            _reloadError = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is ImmichFrameException or IOException or UnauthorizedAccessException)
+        {
+            if (_reloadError != ex.Message)
+            {
+                _reloadError = ex.Message;
+                _logger.LogError("Keeping the current settings: {message}", ex.Message);
+            }
+
+            return false;
+        }
+    }
+
+    private string FindSettingsFile()
+    {
         var files = _configLoader.ListSettingsFiles(_options.ConfigPath);
         if (files.Count == 0)
         {
@@ -134,7 +189,11 @@ public class SettingsService : ISettingsProvider
                 $"{SettingsSourceParser.EnvVar}=file allows exactly one settings file in '{_options.ConfigPath}', found: {string.Join(", ", files.Select(Path.GetFileName))}.");
         }
 
-        var file = files[0];
+        return files[0];
+    }
+
+    private (ServerSettings Raw, ServerSettings Validated) ReadSettingsFile(string file)
+    {
         ServerSettings raw;
         try
         {
@@ -156,17 +215,13 @@ public class SettingsService : ISettingsProvider
             throw InvalidFile(file, ex);
         }
 
-        _raw = raw;
-        _current = validated;
-        _logger.LogInformation(
-            "Loaded settings from {file}. The file is the source of truth; the admin UI is disabled. Restart to apply changes.",
-            file);
+        return (raw, validated);
     }
 
     private static ImmichFrameException InvalidFile(string file, Exception ex)
     {
         return new ImmichFrameException(
-            $"Configuration in '{file}' is invalid: {ex.Message}. Fix the file and restart.",
+            $"Configuration in '{file}' is invalid: {ex.Message}",
             ex);
     }
 
@@ -326,6 +381,13 @@ public class SettingsService : ISettingsProvider
         row.Version++;
         await db.SaveChangesAsync();
 
+        Publish(raw, validated);
+        return validated;
+    }
+
+    /// <summary>Swaps the settings in and tells the subscribers what changed.</summary>
+    private void Publish(ServerSettings raw, ServerSettings validated)
+    {
         var old = _raw;
         var accountsChanged = Serialize(old.AccountsImpl) != Serialize(raw.AccountsImpl)
             || old.GeneralSettings.RefreshAlbumPeopleInterval != validated.GeneralSettings.RefreshAlbumPeopleInterval;
@@ -342,8 +404,6 @@ public class SettingsService : ISettingsProvider
             AccountsChanged = accountsChanged,
             GeneralChanged = generalChanged
         });
-
-        return validated;
     }
 
     /// <summary>The raw settings for editing: secrets included, ApiKeyFile unresolved.</summary>

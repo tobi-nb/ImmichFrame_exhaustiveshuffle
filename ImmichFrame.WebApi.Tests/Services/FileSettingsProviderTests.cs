@@ -1,4 +1,5 @@
 using ImmichFrame.Core.Exceptions;
+using ImmichFrame.Core.Interfaces;
 using ImmichFrame.WebApi.Helpers.Config;
 using ImmichFrame.WebApi.Services;
 using Microsoft.Extensions.Logging;
@@ -59,6 +60,57 @@ namespace ImmichFrame.WebApi.Tests.Services
                 Assert.That(provider.Current.Accounts.Single().ApiKey, Is.EqualTo("key123"));
                 Assert.That(File.Exists(Path.Combine(_configDir, "immichframe.db")), Is.False);
             });
+        }
+
+        private Task WriteSettings(string album) =>
+            File.WriteAllTextAsync(Path.Combine(_configDir, "Settings.yml"), $"""
+                Accounts:
+                  - ImmichServerUrl: http://immich.local
+                    ApiKey: key123
+                    Albums:
+                      - {album}
+                """);
+
+        [Test]
+        public async Task ReloadChangedFile_AppliesNewAlbumOnceSettled()
+        {
+            await WriteSettings("85c85b29-c95d-4a8b-90f7-c87da1d518ba");
+            var provider = Create();
+            await provider.InitializeAsync();
+            SettingsChangedEventArgs? received = null;
+            provider.SettingsChanged += (_, args) => received = args;
+            Assert.That(provider.ReloadChangedFile() || provider.ReloadChangedFile(), Is.False, "unchanged file");
+
+            await WriteSettings("11111111-1111-4111-8111-111111111111");
+
+            Assert.That(provider.ReloadChangedFile(), Is.False, "may still be written");
+            Assert.That(provider.ReloadChangedFile(), Is.True);
+            Assert.That(provider.ReloadChangedFile(), Is.False);
+            Assert.Multiple(() =>
+            {
+                Assert.That(provider.Current.Accounts.Single().Albums,
+                    Is.EqualTo(new[] { Guid.Parse("11111111-1111-4111-8111-111111111111") }));
+                Assert.That(received!.AccountsChanged, Is.True);
+            });
+        }
+
+        [Test]
+        public async Task ReloadChangedFile_InvalidOrMissingFile_KeepsSettingsUntilFixed()
+        {
+            const string album = "85c85b29-c95d-4a8b-90f7-c87da1d518ba";
+            await WriteSettings(album);
+            var provider = Create();
+            await provider.InitializeAsync();
+            var before = provider.Current;
+
+            await WriteSettings("not-an-id");
+            Assert.That(provider.ReloadChangedFile() || provider.ReloadChangedFile(), Is.False);
+            File.Delete(Path.Combine(_configDir, "Settings.yml"));
+            Assert.That(provider.ReloadChangedFile() || provider.ReloadChangedFile(), Is.False);
+            Assert.That(provider.Current, Is.SameAs(before));
+
+            await WriteSettings(album);
+            Assert.That(provider.ReloadChangedFile() || provider.ReloadChangedFile(), Is.True);
         }
 
         [Test]

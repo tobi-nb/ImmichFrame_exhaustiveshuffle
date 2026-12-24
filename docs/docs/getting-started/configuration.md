@@ -41,7 +41,10 @@ Set `IMMICHFRAME_CONFIG_SOURCE=file` to make `Settings.json`, `Settings.yml` or
 `Settings.yaml` the only source of truth. This is useful for NixOS, Ansible and other
 tools that provision a config file and expect later edits to that file to apply.
 
-- The file is read **once at startup**. Changes apply on restart, not live. There is no file watcher.
+- The file is read at every startup, and changes apply **within a few seconds** without a restart.
+  Devices pick up display settings the next time the page loads. After changing albums or other
+  sources, reload the page to drop images it already queued.
+- If an edited file is invalid, ImmichFrame keeps the current settings and logs the error.
 - Exactly one of `Settings.json`, `Settings.yml` or `Settings.yaml`. More than one stops startup.
   The file order above applies only to the database import.
 - Unknown keys stop startup. A typo does not fall back to the default. The database import
@@ -50,7 +53,7 @@ tools that provision a config file and expect later edits to that file to apply.
   `AdminPassword` is set. `/admin` only explains that settings come from the file.
 - ImmichFrame does not create `immichframe.db` and does not need a writable config directory.
   A read-only mount (`:ro`) works.
-- A missing or invalid file **stops startup**. There is no admin UI to fix it.
+- A missing or invalid file at startup **stops startup**. There is no admin UI to fix it.
 - An existing `immichframe.db` next to the file is ignored and left untouched. Unsetting the
   variable (or setting it back to `database`) makes that database the source of truth again.
   If the database already has settings, the file is then ignored.

@@ -85,6 +85,7 @@ if (settingsSource == SettingsSource.File)
         sp.GetRequiredService<ConfigLoader>(),
         sp.GetRequiredService<ILogger<SettingsService>>(),
         sp.GetRequiredService<SettingsServiceOptions>()));
+    builder.Services.AddHostedService<SettingsFileWatcher>();
 }
 else
 {
@@ -189,7 +190,7 @@ _ = Task.Run(async () =>
         if (!immichServersOk)
         {
             var hint = settingsSource == SettingsSource.File
-                ? "fix the config file and restart"
+                ? "fix the config file"
                 : "fix the account settings via the admin UI at /admin";
             app.Logger.LogCritical("One or more Immich servers are unreachable or unsupported (see log above). The slideshow may not work — {hint}.", hint);
         }
