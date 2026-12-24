@@ -52,7 +52,7 @@ services:
 
 To keep editing `Settings.yml` (or `Settings.json`) as the source of truth — and to mount
 the config directory read-only — set `IMMICHFRAME_CONFIG_SOURCE=file`. The admin UI is
-disabled and a restart is required to apply changes. See
+disabled and changes to the file apply automatically. See
 [declarative file config](../configuration.md#declarative-file-config).
 
 ```yaml

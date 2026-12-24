@@ -9,7 +9,7 @@ display options, weather, calendars, and your Immich accounts — can be edited 
 browser. Changes are applied **live**, without restarting the container. That does not
 apply when settings come from a config file
 ([declarative file config](./configuration.md#declarative-file-config)): `/admin` only
-explains that, and edits apply on restart.
+explains that, and edits to the file apply automatically.
 
 ## Enabling the admin UI
 
@@ -80,12 +80,12 @@ your first Immich account — through the admin UI.
 
 Related change: the container no longer exits when an Immich server is unreachable or
 incompatible at startup. It logs a critical warning instead, so you can fix the account
-settings via the admin UI. In file mode the log tells you to fix the config file and restart.
+settings via the admin UI. In file mode the log tells you to fix the config file.
 
 ## Applying changes
 
 With [`IMMICHFRAME_CONFIG_SOURCE=file`](./configuration.md#declarative-file-config), none of
-the below applies: edit the config file and restart.
+the below applies: edit the config file, and the changes apply automatically.
 
 - **Display settings** (interval, layout, clock, …) are served live; slideshow devices pick
   them up the next time the page loads.
