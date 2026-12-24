@@ -30,6 +30,9 @@ public interface IImmichApi
 
     Task<IReadOnlyList<AssetResponseDto>> SearchRandomAsync(RandomSearchDto request, CancellationToken ct = default);
 
+    /// <summary>One page of the assets matching the search. Pass <see cref="AssetPage.NextCursor"/> to get the next one.</summary>
+    Task<AssetPage> SearchAssetsAsync(MetadataSearchDto request, CancellationToken ct = default);
+
     /// <summary>The number of assets matching the search.</summary>
     Task<long> CountAssetsAsync(StatisticsSearchDto request, CancellationToken ct = default);
 
@@ -46,6 +49,8 @@ public record ImmichServerVersion(int Major, int Minor, int Patch, int? Prerelea
 {
     public override string ToString() => $"{Major}.{Minor}.{Patch}";
 }
+
+public record AssetPage(IReadOnlyList<AssetResponseDto> Assets, string? NextCursor);
 
 public record ImmichMemory(MemoryType? Type, int? Year, IReadOnlyList<AssetResponseDto> Assets);
 

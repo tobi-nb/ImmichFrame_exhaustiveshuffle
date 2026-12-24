@@ -3,19 +3,26 @@ using ImmichFrame.Core.Helpers;
 using ImmichFrame.Core.Immich;
 using ImmichFrame.Core.Interfaces;
 using ImmichFrame.Core.Logic.Pool;
+using ImmichFrame.Core.Logic.Shuffle;
 using ImmichFrame.Core.Models;
+using Microsoft.Extensions.Logging;
 
 namespace ImmichFrame.Core.Logic;
 
 public class PooledImmichFrameLogic : IAccountImmichFrameLogic, IDisposable
 {
+    // Listing a large library takes many requests, so an interval of 0 must not repeat it for every image.
+    private static readonly TimeSpan MinIndexRefreshInterval = TimeSpan.FromMinutes(5);
+
     private readonly IGeneralSettings _generalSettings;
     private readonly IApiCache _apiCache;
+    private readonly AccountSearchPool _searchPool;
     private readonly IAssetPool _pool;
     private readonly IImmichApi _immichApi;
     private readonly string _downloadLocation = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ImageCache");
 
-    public PooledImmichFrameLogic(IAccountSettings accountSettings, IGeneralSettings generalSettings, IHttpClientFactory httpClientFactory)
+    public PooledImmichFrameLogic(IAccountSettings accountSettings, IGeneralSettings generalSettings, IHttpClientFactory httpClientFactory,
+        AssetRoundRegistry rounds, ILogger<PooledImmichFrameLogic> logger)
     {
         _generalSettings = generalSettings;
 
@@ -25,7 +32,11 @@ public class PooledImmichFrameLogic : IAccountImmichFrameLogic, IDisposable
         httpClient.UseApiKey(accountSettings.ApiKey);
         _immichApi = new ImmichApi(accountSettings.ImmichServerUrl, httpClient);
 
-        _apiCache = new ApiCache(RefreshInterval(generalSettings.RefreshAlbumPeopleInterval));
+        var refreshInterval = RefreshInterval(generalSettings.RefreshAlbumPeopleInterval);
+        _apiCache = new ApiCache(refreshInterval);
+        _searchPool = new AccountSearchPool(_apiCache, _immichApi, accountSettings,
+            rounds.ForServer(accountSettings.ImmichServerUrl),
+            refreshInterval > MinIndexRefreshInterval ? refreshInterval : MinIndexRefreshInterval, logger);
         _pool = BuildPool(accountSettings);
     }
 
@@ -50,7 +61,7 @@ public class PooledImmichFrameLogic : IAccountImmichFrameLogic, IDisposable
         // Memories-only skips the library search. Every other case needs it.
         if (!showMemories || hasSource)
         {
-            pools.Add(new AccountSearchPool(_apiCache, _immichApi, accountSettings));
+            pools.Add(_searchPool);
         }
 
         if (showMemories)
@@ -63,7 +74,7 @@ public class PooledImmichFrameLogic : IAccountImmichFrameLogic, IDisposable
 
     public async Task<AssetResponseDto?> GetNextAsset()
     {
-        return (await _pool.GetAssets(1)).FirstOrDefault();
+        return await _pool.GetNextImage();
     }
 
     public async Task<IEnumerable<AssetResponseDto>> GetAssets()
@@ -80,6 +91,30 @@ public class PooledImmichFrameLogic : IAccountImmichFrameLogic, IDisposable
     public async Task<long> GetTotalAssets() => await _pool.GetAssetCount();
 
     public async Task<AssetResponse> GetAsset(Guid id, AssetTypeEnum? assetType = null, string? rangeHeader = null)
+    {
+        AssetResponse asset;
+        try
+        {
+            asset = await LoadAsset(id, assetType, rangeHeader);
+        }
+        catch (ImmichApiException)
+        {
+            // Immich cannot deliver this asset. Count it anyway, or the round would never end.
+            await MarkShown(id, rangeHeader);
+            throw;
+        }
+
+        await MarkShown(id, rangeHeader);
+        return asset;
+    }
+
+    // Follow-up range requests belong to a video that already counted when it started.
+    private Task MarkShown(Guid id, string? rangeHeader) =>
+        string.IsNullOrEmpty(rangeHeader) || rangeHeader.StartsWith("bytes=0-", StringComparison.OrdinalIgnoreCase)
+            ? _pool.MarkShown(id)
+            : Task.CompletedTask;
+
+    private async Task<AssetResponse> LoadAsset(Guid id, AssetTypeEnum? assetType, string? rangeHeader)
     {
         if (!assetType.HasValue)
         {
@@ -181,5 +216,9 @@ public class PooledImmichFrameLogic : IAccountImmichFrameLogic, IDisposable
 
     public override string ToString() => $"Account Pool [{_immichApi.BaseUrl}]";
 
-    public void Dispose() => (_apiCache as IDisposable)?.Dispose();
+    public void Dispose()
+    {
+        _searchPool.Dispose();
+        (_apiCache as IDisposable)?.Dispose();
+    }
 }

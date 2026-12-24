@@ -30,6 +30,34 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
         private AssetResponseDto CreateAsset(string id) => new AssetResponseDto { Id = FixtureHelpers.GuidFor(id), OriginalFileName = $"{id}.jpg", Type = AssetTypeEnum.Image, ExifInfo = new ExifResponseDto() };
 
         [Test]
+        public async Task GetAssets_AssetInTwoPools_IsReturnedOnce()
+        {
+            var shared = CreateAsset("shared");
+            foreach (var pool in new[] { _mockPool1, _mockPool2 })
+            {
+                pool.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(1L);
+                pool.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([shared]);
+            }
+
+            _multiPool = new MultiAssetPool([_mockPool1.Object, _mockPool2.Object]);
+
+            Assert.That(await _multiPool.GetAssets(5), Is.EqualTo(new[] { shared }));
+        }
+
+        [Test]
+        public async Task GetNextImage_PoolWithoutImages_FallsBackToTheOther()
+        {
+            var image = CreateAsset("image");
+            _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(1000L);
+            _mockPool1.Setup(p => p.GetNextImage(It.IsAny<CancellationToken>())).ReturnsAsync((AssetResponseDto?)null);
+            _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(1L);
+            _mockPool2.Setup(p => p.GetNextImage(It.IsAny<CancellationToken>())).ReturnsAsync(image);
+            _multiPool = new MultiAssetPool([_mockPool1.Object, _mockPool2.Object]);
+
+            Assert.That(await _multiPool.GetNextImage(), Is.SameAs(image));
+        }
+
+        [Test]
         public async Task GetAssetCount_NoPools_ReturnsZero()
         {
             _multiPool = new MultiAssetPool(new List<IAssetPool>());
@@ -72,10 +100,8 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => (long)pool1AvailableAssets.Count);
 
-            _mockPool1.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool1AvailableAssets.Any()
-                    ? new List<AssetResponseDto> { pool1AvailableAssets.Dequeue() }
-                    : new List<AssetResponseDto>()); // Moq wraps this in Task.FromResult
+            _mockPool1.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool1AvailableAssets, requested)); // Moq wraps this in Task.FromResult
 
             _multiPool = new MultiAssetPool(new List<IAssetPool> { _mockPool1.Object });
 
@@ -91,14 +117,14 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
             var p1a1 = CreateAsset("p1a1");
             var pool1Queue = new Queue<AssetResponseDto>(new[] { p1a1 });
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)pool1Queue.Count);
-            _mockPool1.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool1Queue.Any() ? new List<AssetResponseDto> { pool1Queue.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool1.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool1Queue, requested));
 
             var p2a1 = CreateAsset("p2a1");
             var pool2Queue = new Queue<AssetResponseDto>(new[] { p2a1 });
             _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)pool2Queue.Count);
-            _mockPool2.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool2Queue.Any() ? new List<AssetResponseDto> { pool2Queue.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool2.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool2Queue, requested));
 
             _multiPool = new MultiAssetPool(new List<IAssetPool> { _mockPool1.Object, _mockPool2.Object });
 
@@ -115,29 +141,18 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
             var pool1AvailableAssets = new Queue<AssetResponseDto>(new List<AssetResponseDto> { p1a1, p1a2 });
             var originalPool1Assets = new List<AssetResponseDto> { p1a1, p1a2 };
 
-            var pool1ReportedCount = 5L;
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool1ReportedCount);
-            _mockPool1.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() =>
-                {
-                    if (pool1AvailableAssets.Any())
-                    {
-                        if (pool1AvailableAssets.Count == 1) pool1ReportedCount = 0L; // Update reported count after last actual asset
-                        return new List<AssetResponseDto> { pool1AvailableAssets.Dequeue() };
-                    }
-
-                    pool1ReportedCount = 0L; // Ensure reported count is 0 if called after exhaustion
-                    return new List<AssetResponseDto>();
-                });
+                .ReturnsAsync(5L);
+            _mockPool1.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool1AvailableAssets, requested));
 
             var p2a1 = CreateAsset("p2a1");
             var pool2AvailableAssets = new Queue<AssetResponseDto>(new List<AssetResponseDto> { p2a1 });
             var originalPool2Assets = new List<AssetResponseDto> { p2a1 };
             _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => (long)pool2AvailableAssets.Count);
-            _mockPool2.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool2AvailableAssets.Any() ? new List<AssetResponseDto> { pool2AvailableAssets.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool2.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool2AvailableAssets, requested));
 
             _multiPool = new MultiAssetPool(new List<IAssetPool> { _mockPool1.Object, _mockPool2.Object });
             var result = (await _multiPool.GetAssets(5, CancellationToken.None)).ToList();
@@ -163,13 +178,13 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
 
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => (long)pool1Queue.Count);
-            _mockPool1.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool1Queue.Any() ? new List<AssetResponseDto> { pool1Queue.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool1.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool1Queue, requested));
 
             _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => (long)pool2Queue.Count);
-            _mockPool2.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => pool2Queue.Any() ? new List<AssetResponseDto> { pool2Queue.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool2.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(pool2Queue, requested));
 
             _multiPool = new MultiAssetPool(new List<IAssetPool> { _mockPool1.Object, _mockPool2.Object });
 
@@ -230,10 +245,12 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
             var q2 = new Queue<AssetResponseDto>(new[] { assetP2A1 });
 
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)q1.Count);
-            _mockPool1.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>())).ReturnsAsync(() => q1.Any() ? new List<AssetResponseDto> { q1.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool1.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(q1, requested));
 
             _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)q2.Count);
-            _mockPool2.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>())).ReturnsAsync(() => q2.Any() ? new List<AssetResponseDto> { q2.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool2.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(q2, requested));
 
             _multiPool = new MultiAssetPool(new List<IAssetPool> { _mockPool1.Object, _mockPool2.Object });
 
@@ -258,7 +275,8 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
             var asset1 = CreateAsset("p1a1");
             var q1 = new Queue<AssetResponseDto>(new[] { asset1 });
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)q1.Count);
-            _mockPool1.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>())).ReturnsAsync(() => q1.Any() ? new List<AssetResponseDto> { q1.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool1.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(q1, requested));
 
             _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(0L);
             _mockPool2.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new List<AssetResponseDto>());
@@ -285,9 +303,11 @@ namespace ImmichFrame.Core.Tests.Logic.Pool
 
             _mockPool1.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(0L);
             _mockPool2.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)q2.Count);
-            _mockPool2.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>())).ReturnsAsync(() => q2.Any() ? new List<AssetResponseDto> { q2.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool2.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(q2, requested));
             _mockPool3.Setup(p => p.GetAssetCount(It.IsAny<CancellationToken>())).ReturnsAsync(() => (long)q3.Count);
-            _mockPool3.Setup(p => p.GetAssets(1, It.IsAny<CancellationToken>())).ReturnsAsync(() => q3.Any() ? new List<AssetResponseDto> { q3.Dequeue() } : new List<AssetResponseDto>());
+            _mockPool3.Setup(p => p.GetAssets(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int requested, CancellationToken _) => FixtureHelpers.TakeFrom(q3, requested));
 
             _multiPool = new MultiAssetPool(new List<IAssetPool> { _mockPool1.Object, _mockPool2.Object, _mockPool3.Object });
 

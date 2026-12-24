@@ -87,6 +87,13 @@ public class ImmichApi : IImmichApi
         return assets.Select(a => a.ToModel()).ToList();
     }
 
+    public async Task<AssetPage> SearchAssetsAsync(MetadataSearchDto request, CancellationToken ct = default)
+    {
+        var result = await GetJsonAsync("POST /search/metadata", SearchResponseDto.CreateFromDiscriminatorValue,
+            o => _client.Search.Metadata.PostAsync(request, c => c.Options.Add(o), ct), ct);
+        return new AssetPage(result.Assets?.Items?.Select(a => a.ToModel()).ToList() ?? [], result.Assets?.NextCursor);
+    }
+
     public async Task<long> CountAssetsAsync(StatisticsSearchDto request, CancellationToken ct = default)
     {
         var statistics = await GetJsonAsync("POST /search/statistics", SearchStatisticsResponseDto.CreateFromDiscriminatorValue,
