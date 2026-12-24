@@ -12,6 +12,18 @@ public static class FixtureHelpers
     public static Guid GuidFor(string seed) =>
         new(MD5.HashData(Encoding.UTF8.GetBytes(seed)));
 
+    // Behaves like a pool: hands out up to the requested number of assets, each once.
+    public static List<T> TakeFrom<T>(Queue<T> queue, int requested)
+    {
+        var items = new List<T>();
+        while (items.Count < requested && queue.TryDequeue(out var item))
+        {
+            items.Add(item);
+        }
+
+        return items;
+    }
+
     public static ILogger<T> TestLogger<T>()
     {
         var loggerFactory = LoggerFactory.Create(builder =>

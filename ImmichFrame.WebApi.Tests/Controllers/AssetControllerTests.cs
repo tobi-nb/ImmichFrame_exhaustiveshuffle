@@ -13,6 +13,7 @@ using ImmichFrame.WebApi.Models;
 using Microsoft.Kiota.Abstractions;
 using Microsoft.Kiota.Abstractions.Serialization;
 using ImmichFrame.WebApi.Tests.Mocks;
+using ImmichFrame.Core.Logic.Shuffle;
 using ImmichFrame.Core.Interfaces; // Added this back
 using NUnit.Framework;
 using Api = ImmichFrame.Core.Immich.Client.Models;
@@ -36,6 +37,8 @@ namespace ImmichFrame.WebApi.Tests.Controllers
                     builder.ConfigureTestServices(services =>
                     {
                         services.UseMockHandler(_mockHttpMessageHandler);
+                        // No shuffle.db in the test output directory.
+                        services.AddSingleton<IShownAssetStore, NullShownAssetStore>();
 
                         // Directly instantiate and register settings objects
                         var generalSettings = new GeneralSettings
@@ -280,6 +283,84 @@ namespace ImmichFrame.WebApi.Tests.Controllers
             var result = await client.SendAsync(request);
 
             Assert.That(result.StatusCode, Is.EqualTo(HttpStatusCode.RequestedRangeNotSatisfiable));
+        }
+
+        [Test]
+        public async Task RandomImageAndInfo_ShowsEveryImageOnceBeforeAnyRepeats()
+        {
+            // The Android app without WebView (e.g. on Frameo frames) shows images only through this endpoint.
+            var library = Enumerable.Range(0, 5).Select(_ => BuildAssetResponse(Guid.NewGuid())).ToList();
+            await ServeLibrary(library);
+            var client = _factory.CreateClient();
+
+            for (var round = 0; round < 2; round++)
+            {
+                _requestedPreviews.Clear();
+                for (var i = 0; i < library.Count; i++)
+                {
+                    // The app also lists assets to find videos. That must not use up images.
+                    (await client.GetAsync("/api/Asset")).EnsureSuccessStatusCode();
+                    (await client.GetAsync("/api/Asset/RandomImageAndInfo")).EnsureSuccessStatusCode();
+                }
+
+                Assert.That(_requestedPreviews, Is.EquivalentTo(library.Select(a => a.Id!.Value)));
+            }
+        }
+
+        [Test]
+        public async Task GetAsset_ImmichCannotDeliverIt_StillCountsAsShown()
+        {
+            var library = Enumerable.Range(0, 2).Select(_ => BuildAssetResponse(Guid.NewGuid())).ToList();
+            await ServeLibrary(library);
+            Respond(req => req.RequestUri!.AbsolutePath.EndsWith("/thumbnail"),
+                () => new HttpResponseMessage(HttpStatusCode.NotFound));
+            var client = _factory.CreateClient();
+            await client.GetAsync("/api/Asset");
+
+            try
+            {
+                await client.GetAsync($"/api/Asset/{library[0].Id}/Asset?assetType=image");
+            }
+            catch (ImmichFrame.Core.Immich.ImmichApiException)
+            {
+                // The test server passes unhandled exceptions on.
+            }
+
+            var json = JsonNode.Parse(await client.GetStringAsync("/api/Asset"))!.AsArray();
+            Assert.That(json.Select(a => (string?)a!["id"]), Is.EqualTo(new[] { library[1].Id.ToString() }));
+        }
+
+        private readonly List<Guid> _requestedPreviews = [];
+
+        private async Task ServeLibrary(List<Api.AssetResponseDto> library)
+        {
+            RespondJson("/search/statistics", await ImmichJson(new Api.SearchStatisticsResponseDto { Total = library.Count }));
+            RespondJson("/search/metadata", await ImmichJson(new Api.SearchResponseDto
+            {
+                Assets = new Api.SearchAssetResponseDto { Count = library.Count, Items = library }
+            }));
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>("SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(req => req.RequestUri!.AbsolutePath.EndsWith("/search/random")),
+                    ItExpr.IsAny<CancellationToken>())
+                .Returns(async (HttpRequestMessage req, CancellationToken ct) =>
+                {
+                    var id = (string?)JsonNode.Parse(await req.Content!.ReadAsStringAsync(ct))!["filter"]!["id"]!["eq"];
+                    var json = await ImmichJson(library.Where(a => a.Id.ToString() == id));
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(json, Encoding.UTF8, "application/json")
+                    };
+                });
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>("SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(req => req.RequestUri!.AbsolutePath.EndsWith("/thumbnail")),
+                    ItExpr.IsAny<CancellationToken>())
+                .ReturnsAsync((HttpRequestMessage req, CancellationToken _) =>
+                {
+                    _requestedPreviews.Add(Guid.Parse(req.RequestUri!.Segments[^2].TrimEnd('/')));
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([0xFF, 0xD8]) };
+                });
         }
 
         // Asset lookups by id only work for assets the frame has handed out before: the account

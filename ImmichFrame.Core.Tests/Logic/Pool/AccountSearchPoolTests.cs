@@ -3,6 +3,8 @@ using ImmichFrame.Core.Immich;
 using ImmichFrame.Core.Immich.Client.Models;
 using ImmichFrame.Core.Interfaces;
 using ImmichFrame.Core.Logic.Pool;
+using ImmichFrame.Core.Logic.Shuffle;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using AssetResponseDto = ImmichFrame.Core.Models.AssetResponseDto;
@@ -37,8 +39,14 @@ public class AccountSearchPoolTests
         _settings.SetupGet(s => s.People).Returns(new List<Guid>());
         _settings.SetupGet(s => s.Tags).Returns(new List<string>());
         _settings.SetupGet(s => s.ExcludedAlbums).Returns(new List<Guid>());
-        _pool = new AccountSearchPool(_cache.Object, _api.Object, _settings.Object);
+        // Without an index the pool falls back to Immich's random search, which shows the filter it uses.
+        _api.Setup(a => a.SearchAssetsAsync(It.IsAny<MetadataSearchDto>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("no index"));
+        _pool = CreatePool(_cache.Object);
     }
+
+    [TearDown]
+    public void TearDown() => _pool.Dispose();
 
     [Test]
     public async Task GetAssets_WithoutSources_SearchesTheLibrary()
@@ -46,7 +54,7 @@ public class AccountSearchPoolTests
         await _pool.GetAssets(5);
 
         VerifyRandom(dto =>
-            dto.Size == 5 &&
+            dto.Size == 50 &&
             dto.WithExif == true &&
             dto.WithPeople == true &&
             dto.Filter!.Or == null &&
@@ -246,7 +254,7 @@ public class AccountSearchPoolTests
     public async Task GetAssetCount_SameFilter_IsServedFromCache()
     {
         using var cache = new ApiCache(TimeSpan.FromHours(1));
-        var pool = new AccountSearchPool(cache, _api.Object, _settings.Object);
+        using var pool = CreatePool(cache);
         _api.Setup(a => a.CountAssetsAsync(It.IsAny<StatisticsSearchDto>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(7L);
 
@@ -254,6 +262,129 @@ public class AccountSearchPoolTests
         Assert.That(await pool.GetAssetCount(), Is.EqualTo(7));
 
         _api.Verify(a => a.CountAssetsAsync(It.IsAny<StatisticsSearchDto>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private AccountSearchPool CreatePool(IApiCache cache) =>
+        new(cache, _api.Object, _settings.Object, new AssetRound(new NullShownAssetStore(), "test"),
+            TimeSpan.FromHours(1), NullLogger.Instance);
+
+    /// <summary>Serves the library through the paged listing and the filtered random search.</summary>
+    private void ServeLibrary(List<AssetResponseDto> library, int pageSize = 1000)
+    {
+        _api.Setup(a => a.SearchAssetsAsync(It.IsAny<MetadataSearchDto>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MetadataSearchDto dto, CancellationToken _) =>
+            {
+                var start = dto.Cursor == null ? 0 : int.Parse(dto.Cursor);
+                var next = start + pageSize;
+                return new AssetPage(library.Skip(start).Take(pageSize).ToList(), next < library.Count ? next.ToString() : null);
+            });
+        _api.Setup(a => a.SearchRandomAsync(It.IsAny<RandomSearchDto>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((RandomSearchDto dto, CancellationToken _) => library
+                .Where(a => dto.Filter!.Id == null || dto.Filter.Id.Eq == a.Id)
+                .Where(a => a.Type == ImmichFrame.Core.Models.AssetTypeEnum.Image || dto.Filter!.Type!.In!.Contains(AssetTypeEnum.VIDEO))
+                .Take(dto.Size!.Value).ToList());
+    }
+
+    private static List<AssetResponseDto> Library(int images, int videos = 0) =>
+        Enumerable.Range(0, images + videos).Select(i => new AssetResponseDto
+        {
+            Id = Guid.NewGuid(),
+            Type = i < images ? ImmichFrame.Core.Models.AssetTypeEnum.Image : ImmichFrame.Core.Models.AssetTypeEnum.Video
+        }).ToList();
+
+    [Test]
+    public async Task Round_ShowsEveryAssetOnceBeforeAnyRepeats()
+    {
+        var library = Library(60);
+        ServeLibrary(library, pageSize: 7);
+
+        for (var round = 0; round < 2; round++)
+        {
+            var shown = new List<Guid>();
+            while (shown.Count < library.Count)
+            {
+                foreach (var asset in await _pool.GetAssets(25))
+                {
+                    shown.Add(asset.Id);
+                    await _pool.MarkShown(asset.Id);
+                }
+            }
+
+            Assert.That(shown, Is.EquivalentTo(library.Select(a => a.Id)));
+        }
+    }
+
+    [Test]
+    public async Task GetAssets_ListedButNeverRequested_StaysInTheRound()
+    {
+        ServeLibrary(Library(10));
+        await _pool.GetAssets(10);
+
+        Assert.That((await _pool.GetAssets(10)).Count(), Is.EqualTo(10));
+    }
+
+    [Test]
+    public async Task GetNextImage_OnlyVideosLeft_StartsNewImageRoundAndKeepsVideosWaiting()
+    {
+        _settings.SetupGet(s => s.ShowVideos).Returns(true);
+        var library = Library(images: 3, videos: 20);
+        ServeLibrary(library);
+        foreach (var image in library.Take(3))
+        {
+            await _pool.MarkShown(image.Id);
+        }
+        await _pool.MarkShown(library[3].Id);
+
+        var next = await _pool.GetNextImage();
+
+        Assert.That(next!.Type, Is.EqualTo(ImmichFrame.Core.Models.AssetTypeEnum.Image));
+        Assert.That((await _pool.GetAssets(100)).Select(a => a.Id), Does.Not.Contain(library[3].Id));
+    }
+
+    [Test]
+    public async Task GetNextImage_EverythingShown_RestartsVideosToo()
+    {
+        _settings.SetupGet(s => s.ShowVideos).Returns(true);
+        var library = Library(images: 3, videos: 2);
+        ServeLibrary(library);
+        foreach (var asset in library)
+        {
+            await _pool.MarkShown(asset.Id);
+        }
+
+        await _pool.GetNextImage();
+
+        Assert.That((await _pool.GetAssets(100)).Count(), Is.EqualTo(5));
+    }
+
+    [Test]
+    public async Task GetAssets_AssetNoLongerMatches_IsSkipped()
+    {
+        var library = Library(5);
+        ServeLibrary(library);
+        await _pool.GetAssets(1);
+        var gone = library[0];
+        library.RemoveAt(0);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That((await _pool.GetAssets(5)).Select(a => a.Id), Does.Not.Contain(gone.Id).And.Not.Empty);
+        }
+    }
+
+    [Test]
+    public async Task GetAssets_IndexNotAvailable_PrefersAssetsNotShown()
+    {
+        var library = Library(6);
+        ServeLibrary(library);
+        _api.Setup(a => a.SearchAssetsAsync(It.IsAny<MetadataSearchDto>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("no index"));
+        foreach (var asset in library.Take(5))
+        {
+            await _pool.MarkShown(asset.Id);
+        }
+
+        Assert.That((await _pool.GetAssets(1)).Single().Id, Is.EqualTo(library[5].Id));
     }
 
     private void VerifyRandom(Func<RandomSearchDto, bool> match) =>

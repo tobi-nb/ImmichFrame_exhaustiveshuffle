@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using System.Reflection;
 using ImmichFrame.Core.Logic;
 using ImmichFrame.Core.Logic.AccountSelection;
+using ImmichFrame.Core.Logic.Shuffle;
 using ImmichFrame.WebApi.Database;
 using ImmichFrame.WebApi.Helpers;
 using ImmichFrame.WebApi.Helpers.Config;
@@ -107,6 +108,11 @@ builder.Services.AddSingleton<Func<IList<IAccountImmichFrameLogic>, IAccountSele
     accounts => ActivatorUtilities.CreateInstance<TotalAccountImagesSelectionStrategy>(srv, accounts));
 builder.Services.AddHttpClient(); // Ensures IHttpClientFactory is available
 builder.Services.AddImmichApiHttpClient(); // Client carrying the Immich API key; must not follow redirects
+
+// Which assets were shown survives restarts. Separate from the settings database, which file mode does not use.
+builder.Services.AddSingleton<IShownAssetStore>(srv => new SqliteShownAssetStore(
+    Path.Combine(configPath, "shuffle.db"), srv.GetRequiredService<ILogger<SqliteShownAssetStore>>()));
+builder.Services.AddSingleton<AssetRoundRegistry>();
 
 builder.Services.AddTransient<Func<IAccountSettings, IAccountImmichFrameLogic>>(srv =>
     account => ActivatorUtilities.CreateInstance<PooledImmichFrameLogic>(srv, account));

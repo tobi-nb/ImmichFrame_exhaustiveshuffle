@@ -5,6 +5,7 @@ namespace ImmichFrame.Core.Interfaces
 {
     public interface IImmichFrameLogic
     {
+        /// <summary>The next still image. Clients that ask for a single asset cannot play videos this way.</summary>
         public Task<AssetResponseDto?> GetNextAsset();
         public Task<IEnumerable<AssetResponseDto>> GetAssets();
         public Task<AssetResponseDto> GetAssetInfoById(Guid assetId);
